@@ -200,9 +200,10 @@ help <command>: give more explanation on <command>
             
     def do_I(self, arg):
         # inifile natlinkstatus.ini settings:
-        confirm = sg.popup_yes_no('Do you want the see the config file "natlink.ini"', title="Configure Natlink", keep_on_top=True)
-        if confirm != 'Yes':
-            return
+        # this was used for testing:
+        # confirm = sg.popup_yes_no('Do you want the see the config file "natlink.ini"', title="Configure Natlink", keep_on_top=True)
+        # if confirm != 'Yes':
+        #     return
 
         self.Config.openConfigFile()
         

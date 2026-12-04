@@ -34,6 +34,8 @@ from natlinkcore import config
 from natlinkcore import loader
 from natlinkcore.readwritefile import ReadWriteFile
 from natlinkcore import tkinter_dialogs
+from natlinkcore import getThisDir
+thisDir = getThisDir(__file__)  # return a Path instance
 
 
 class NatlinkConfig:
@@ -280,6 +282,7 @@ class NatlinkConfig:
     def setDirectory(self, option, dir_path, section=None, text=None):
         """set the directory, specified with "key", to dir_path
         """
+        normpath = os.path.normpath
         section = section or 'directories'
         if not dir_path:
             logging.info('==== Please specify the wanted directory in Dialog window ====\n')
@@ -288,7 +291,10 @@ class NatlinkConfig:
                 prev_path = r'%userprofile%\Documents'
             # dir_path = tkinter_dialogs.GetDirFromDialog(title=f'Please choose a "{option}"', initialdir=prev_path)
             if not text:
-                text = 'Please choose a folder where your ... grammars are/will be located.'
+                if option == 'UserDirectory':
+                    text = 'Please choose a folder for your "UserDirectory", where your Natlink grammar files are/will be located.'
+                else:
+                    text = f'Please choose a folder for your {option}.'
             dir_path = sg.popup_get_folder(text, title=f'Natlink config, choose a folder',
                                            initial_folder=prev_path,
                                            keep_on_top=True)
@@ -310,6 +316,9 @@ class NatlinkConfig:
                 logging.info(f'Cannot set "{option}", the given path is invalid: "{directory}" ("{dir_path}")')
             return
         
+        if option == "UserDirectory":
+            self.copy_grammar_file_if_dir_empty(option, directory)
+        
         nice_dir_path = self.prefix_home_appdata(dir_path)
         nice_dir_path = nice_dir_path.replace('/', '\\')        
         self.config_set(section, option, nice_dir_path)
@@ -319,7 +328,7 @@ class NatlinkConfig:
             logging.warning(f'Cannot set directory "{option}", the given path is invalid: "{directory}" ("{dir_path}")')
         
         self.config_remove('previous settings', option)
-        if nice_dir_path == dir_path:
+        if normpath(nice_dir_path) == normpath(dir_path):
             if section == 'directories':
                 logging.info(f'Set option "{option}" to "{dir_path}"')
             else:
@@ -330,6 +339,39 @@ class NatlinkConfig:
             else:
                 logging.info(f'Set in section "{section}", option "{option}" to "{nice_dir_path}" (expanding to "{dir_path}")')
         return
+    
+    def copy_grammar_file_if_dir_empty(self, option, directory):
+        """get a grammar file if the (just created) directory is empty
+           
+           If case this is not done for Natlink (UserDirectory) and possibly Dragonfly
+           Natlink will fail loading if only this directory is defined in
+           the [directories] section of natlink.ini
+        """
+        join = os.path.join
+        content = os.listdir(directory)
+        if content:
+            py_files = [f for f in content if f.endswith('.py')]
+        else:
+            py_files = []
+        if py_files:
+            return
+        if option not in ['UserDirectory']:
+            return
+        if option == 'UserDirectory':
+            sample_file = '_first_grammar_userdirectory.py'
+            sample_dir = (thisDir/'..'/'SampleMacros').resolve()
+            if not sample_dir.is_dir():
+                logging.error('copy_grammar_file_if_dir_empty, not valid source directory: "f{sample_dir}"')
+                return
+            sample_source = sample_dir/sample_file
+            if not sample_source.is_file():
+                logging.error('copy_grammar_file_if_dir_empty, not valid source file: "f{sample_source}"')
+                return
+            sample_target = join(directory, sample_file)
+            shutil.copyfile(str(sample_source), sample_target)
+            
+
+        
         
     def clearDirectory(self, option, section=None):
         """clear the setting of the directory designated by option
@@ -355,6 +397,7 @@ class NatlinkConfig:
         
         tested in test_prefix_home_appdata (tests\test_natlinkconfig.py)
         """
+        dir_path = dir_path.replace('/', '\\')
         home_path = str(Path.home())
         homepath_env = os.path.expandvars('%userprofile%')
         if home_path != homepath_env:
@@ -472,19 +515,26 @@ class NatlinkConfig:
             logging.info('\nWhen you want to upgrade Unimacro, also first clear ("O"), then choose this option ("o") again.\n')
             return False
 
-        text = '\n'.join(['This will enable Unimacro.',
-                         'The unimacro package will be got from pypi.org.',
-                         'Next you are asked to define UnimacroUserDirectory, probably in your Documents directory.',
-                         '\nWhen you want to cancel this actions, choose "No"'])
-        if not arg:
-            answ = sg.popup_yes_no(text, title='Natlink config', keep_on_top=True)
-            if answ != 'Yes':
-                return False
-
+        textList = ['This will enable Unimacro.\n',
+                    'The unimacro package will be got from pypi.org.\n',
+                    'Next you are asked to choose your "UnimacroUserDirectory", probably in your Documents directory.\n',
+                    'Do you want to continue?']
 
         uni_dir = self.status.getUnimacroDirectory()
         if uni_dir:
-            logging.info('==== instal and/or update unimacro====\n')
+            textList[1] = 'The unimacro package will be got (upgraded) from pypi.org.\n'
+
+
+        if not arg:
+            text = '\n'.join(textList)
+            answ = sg.popup_ok_cancel(text, title='Natlink config', keep_on_top=True)
+            if answ != 'OK':
+                return False
+
+
+
+        if uni_dir:
+            logging.info('==== install and/or update unimacro====\n')
             params = ["--upgrade"]
             try:
                 self.pip_package("unimacro", params, self.do_pip_with_pre)
@@ -504,7 +554,7 @@ class NatlinkConfig:
         self.setDirectory('UnimacroUserDirectory', arg, section='unimacro', text=text)
         unimacro_user_dir = self.config_get('unimacro', 'unimacrouserdirectory')
         if not unimacro_user_dir:
-            logging.warning(f' strange error, installing unimacro seemed to word,'
+            logging.warning(f' strange error, installing unimacro seemed to work,'
                              ' but cannot find unimacro_user_dir in the inifile "{natlink.ini}"')
             return False
         uniGrammarsDir = r'unimacro\unimacrogrammars'
@@ -533,8 +583,28 @@ class NatlinkConfig:
             return
 
         df_dir = self.status.getDragonflyDirectory()
+        
+
+        textList = ['This will enable Dragonfly(2).\n',
+                    'The Dragonfly package will be got from pypi.org.\n',
+                    'Next you are asked to choose your "DragonflyUserDirectory", probably in your Documents directory.\n',
+                    'In this directory, you can place your Dragonfly grammar files.\n',
+                    'Do you want to continue?']
+
         if df_dir:
-            logging.info('==== instal and/or update dragonfly2====\n')            
+            textList[1] = 'The Dragonfly2 package will be got (upgraded) from pypi.org.\n'
+
+        if not arg:
+            text = '\n'.join(textList)
+            answ = sg.popup_ok_cancel(text, title='Natlink config', keep_on_top=True)
+            if answ != 'OK':
+                return False
+
+
+        
+        
+        if df_dir:
+            logging.info('==== install and/or update dragonfly2====\n')            
             params = ["--upgrade"]
             try:
                 self.pip_package("dragonfly2", params, self.do_pip_with_pre)
@@ -576,6 +646,26 @@ class NatlinkConfig:
             return
 
         voc_dir = self.status.getVocolaDirectory()
+        
+  
+        textList = ['This will enable Vocola(2).',
+                    'The Vocola2 package will be got from pypi.org.',
+                    'Next you are asked to choose your "VocolaUserDirectory", probably in your Documents directory. In this directory, your Vocola Command Files (.vcl) will be placed.',
+                    '(After a restart of Dragon, call the command "Edit commands" or "Edit global commands" to create and edit a .vcl file.)',
+                    'Do you want to continue?']
+        
+        if voc_dir:
+            textList[1] =    'The Vocola2 package will be got (upgraded) from pypi.org.\n'
+        
+        
+        if not arg:
+            text = '\n\n'.join(textList)
+            answ = sg.popup_ok_cancel(text, title='Natlink config', keep_on_top=True)
+            if answ != 'OK':
+                return False
+
+        
+        
         if voc_dir:
             logging.info('==== install --update vocola2====\n')            
             params = ["--upgrade"]
