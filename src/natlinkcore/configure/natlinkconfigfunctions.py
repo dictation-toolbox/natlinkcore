@@ -23,6 +23,7 @@ from pathlib import Path
 import re
 import configparser
 import logging
+import FreeSimpleGUI as sg
 try:
     from natlinkcore import natlinkstatus
 except OSError:
@@ -33,6 +34,8 @@ from natlinkcore import config
 from natlinkcore import loader
 from natlinkcore.readwritefile import ReadWriteFile
 from natlinkcore import tkinter_dialogs
+from natlinkcore import getThisDir
+thisDir = getThisDir(__file__)  # return a Path instance
 
 
 class NatlinkConfig:
@@ -45,7 +48,7 @@ class NatlinkConfig:
     Changes are written in the config file, from which the path is taken from the loader instance.
     """
     def __init__(self,extra_pip_options=None):        
-
+    
         ## extra_pip_options currently not used...
         self.extra_pip_options = [] if extra_pip_options is None else extra_pip_options
         self.do_pip_with_pre = '--pre' in self.extra_pip_options
@@ -58,31 +61,60 @@ class NatlinkConfig:
         self.documents_path = str(Path.home()/'Documents')
         self.natlinkconfig_path = config.expand_natlink_settingsdir()
         self.AllUscCommands = None # for vocola/dtactions
-        pass
-    
+        if not check_correct_python_version():
+            sys.exit()
+            
     def get_check_config_locations(self):
         
         """check the location/locations as given by the loader
         """
+        isdir, getenv = os.path.isdir, os.getenv
         config_path, fallback_path = loader.config_locations()  
+        
+        # check if env var NATLINK_SETTINGDIR is set:
+        nsd = getenv("NATLINK_SETTINGDIR")
+        if nsd:
+            if isdir(nsd):
+                return nsd
+            mess = '\n'.join(['You specified  the environment variable "NATLINK_SETTINGDIR", but'
+                              'the value ({nsd}) is not a valid directory.\n',
+                              'The Configure Natlink program will continue with the standard directory and configure file ("natlink.ini")\n',
+                              'Please remove or correct this environment variable and rerun this program'])
+            sg.popup(mess, title='Configure Natlink', keep_on_top=True)
         
         if not os.path.isfile(config_path):
             config_dir = Path(config_path).parent
             if not config_dir.is_dir():
                 config_dir.mkdir(parents=True)
+            
+            ### here copy from previous location to current location,
+            ### only if config_dir equals the new_default_config_dir and is empty
+            ### (apart from directory Natlink for logging, set in line 10 of natlinkconfig_cli.py)
+        
+            ### Are we satisfied with only copying natlink.ini if not present with the copyfile line below
+            ### or do we want all the stuff in the old config directory???
+        
+            old_default_config_dir = config.expand_path(r'%userprofile%\.natlink')
+            new_default_config_dir = config.expand_path(r'%localappdata%\Natlink')
+            # note: in new config dir there can be one directory already, from the logging system.
+            
+            if str(config_dir) == new_default_config_dir and len(os.listdir(config_dir)) <= 1:
                 
-        # # #     ### here copy from previous location to current location,
-        # # #     ### only if config_dir equals the new_default_config_dir and is empty
-        # # #     (apart from directory Natlink for logging, set in line 10 of natlinkconfig_cli.py)
-        # # #
-        # # #     Are we satisfied with only copying natlink.ini if not present with the copyfile line below
-        # # #     or do we want all the stuff in the old config directory???
-        # # # 
-        # # #     old_default_config_dir = config.expand_path(r'%personalhome%\.natlink')
-        # # #     new_default_config_dir = config.expand_path(r'%localappdata%\Natlink')
-        # # #     if str(config_dir) == new_default_config_dir and len(os.listdir(config_dir)) <= 1:
-        # # #         copy_tree(old_default_config_dir, new_default_config_dir)
-        # # # ## just in case the config_path still does not exist::
+                # custom_config_dir = 
+                
+                
+                mess = '\n'.join(['Starting with Natlink 5.6.0 the config directory changes from old:\n',
+                                  f'"%userprofile%\\.natlink" (expanded: "{old_default_config_dir}")\n',
+                                  '        to new:\n',
+                                  f'"%localappdata\\Natlink" (expanded: "{new_default_config_dir}")\n\n',
+                                  'Do you want to copy your previous config files from the old the new config directory?'])
+                logging.info(mess)
+                answer = sg.popup_yes_no(mess, title='Configure Natlink', keep_on_top=True)
+                if answer == 'Yes':
+                    shutil.copytree(old_default_config_dir, new_default_config_dir)
+                    logging.info('Copied contents of old config dir to new config dir')
+                    
+        ## just in case the config_path still does not exist::
         if not os.path.isfile(config_path):
             shutil.copyfile(fallback_path, config_path)
 
@@ -247,14 +279,25 @@ class NatlinkConfig:
     #     self.clearDirectory('UserDirectory')
         
 
-    def setDirectory(self, option, dir_path, section=None):
+    def setDirectory(self, option, dir_path, section=None, text=None):
         """set the directory, specified with "key", to dir_path
         """
+        normpath = os.path.normpath
         section = section or 'directories'
         if not dir_path:
             logging.info('==== Please specify the wanted directory in Dialog window ====\n')
             prev_path = self.config_get('previous settings', option) or self.documents_path
-            dir_path = tkinter_dialogs.GetDirFromDialog(title=f'Please choose a "{option}"', initialdir=prev_path)
+            if not prev_path:
+                prev_path = r'%userprofile%\Documents'
+            # dir_path = tkinter_dialogs.GetDirFromDialog(title=f'Please choose a "{option}"', initialdir=prev_path)
+            if not text:
+                if option == 'UserDirectory':
+                    text = 'Please choose a folder for your "UserDirectory", where your Natlink grammar files are/will be located.'
+                else:
+                    text = f'Please choose a folder for your {option}.'
+            dir_path = sg.popup_get_folder(text, title=f'Natlink config, choose a folder',
+                                           initial_folder=prev_path,
+                                           keep_on_top=True)
             if not dir_path:
                 print('No valid directory specified')
                 return
@@ -273,6 +316,9 @@ class NatlinkConfig:
                 logging.info(f'Cannot set "{option}", the given path is invalid: "{directory}" ("{dir_path}")')
             return
         
+        if option == "UserDirectory":
+            self.copy_grammar_file_if_dir_empty(option, directory)
+        
         nice_dir_path = self.prefix_home_appdata(dir_path)
         nice_dir_path = nice_dir_path.replace('/', '\\')        
         self.config_set(section, option, nice_dir_path)
@@ -282,7 +328,7 @@ class NatlinkConfig:
             logging.warning(f'Cannot set directory "{option}", the given path is invalid: "{directory}" ("{dir_path}")')
         
         self.config_remove('previous settings', option)
-        if nice_dir_path == dir_path:
+        if normpath(nice_dir_path) == normpath(dir_path):
             if section == 'directories':
                 logging.info(f'Set option "{option}" to "{dir_path}"')
             else:
@@ -293,6 +339,39 @@ class NatlinkConfig:
             else:
                 logging.info(f'Set in section "{section}", option "{option}" to "{nice_dir_path}" (expanding to "{dir_path}")')
         return
+    
+    def copy_grammar_file_if_dir_empty(self, option, directory):
+        """get a grammar file if the (just created) directory is empty
+           
+           If case this is not done for Natlink (UserDirectory) and possibly Dragonfly
+           Natlink will fail loading if only this directory is defined in
+           the [directories] section of natlink.ini
+        """
+        join = os.path.join
+        content = os.listdir(directory)
+        if content:
+            py_files = [f for f in content if f.endswith('.py')]
+        else:
+            py_files = []
+        if py_files:
+            return
+        if option not in ['UserDirectory']:
+            return
+        if option == 'UserDirectory':
+            sample_file = '_first_grammar_userdirectory.py'
+            sample_dir = (thisDir/'..'/'SampleMacros').resolve()
+            if not sample_dir.is_dir():
+                logging.error('copy_grammar_file_if_dir_empty, not valid source directory: "f{sample_dir}"')
+                return
+            sample_source = sample_dir/sample_file
+            if not sample_source.is_file():
+                logging.error('copy_grammar_file_if_dir_empty, not valid source file: "f{sample_source}"')
+                return
+            sample_target = join(directory, sample_file)
+            shutil.copyfile(str(sample_source), sample_target)
+            
+
+        
         
     def clearDirectory(self, option, section=None):
         """clear the setting of the directory designated by option
@@ -318,6 +397,7 @@ class NatlinkConfig:
         
         tested in test_prefix_home_appdata (tests\test_natlinkconfig.py)
         """
+        dir_path = dir_path.replace('/', '\\')
         home_path = str(Path.home())
         homepath_env = os.path.expandvars('%userprofile%')
         if home_path != homepath_env:
@@ -435,9 +515,26 @@ class NatlinkConfig:
             logging.info('\nWhen you want to upgrade Unimacro, also first clear ("O"), then choose this option ("o") again.\n')
             return False
 
+        textList = ['This will enable Unimacro.\n',
+                    'The unimacro package will be got from pypi.org.\n',
+                    'Next you are asked to choose your "UnimacroUserDirectory", probably in your Documents directory.\n',
+                    'Do you want to continue?']
+
         uni_dir = self.status.getUnimacroDirectory()
         if uni_dir:
-            logging.info('==== instal and/or update unimacro====\n')
+            textList[1] = 'The unimacro package will be got (upgraded) from pypi.org.\n'
+
+
+        if not arg:
+            text = '\n'.join(textList)
+            answ = sg.popup_ok_cancel(text, title='Natlink config', keep_on_top=True)
+            if answ != 'OK':
+                return False
+
+
+
+        if uni_dir:
+            logging.info('==== install and/or update unimacro====\n')
             params = ["--upgrade"]
             try:
                 self.pip_package("unimacro", params, self.do_pip_with_pre)
@@ -453,11 +550,11 @@ class NatlinkConfig:
                 return False
         self.status.refresh()   # refresh status
         uni_dir = self.status.getUnimacroDirectory()
-
-        self.setDirectory('UnimacroUserDirectory', arg, section='unimacro')
+        text = 'Please specify your UnimacroUserDirectory, where your unimacro config (".ini") files are/will be located'
+        self.setDirectory('UnimacroUserDirectory', arg, section='unimacro', text=text)
         unimacro_user_dir = self.config_get('unimacro', 'unimacrouserdirectory')
         if not unimacro_user_dir:
-            logging.warning(f' strange error, installing unimacro seemed to word,'
+            logging.warning(f' strange error, installing unimacro seemed to work,'
                              ' but cannot find unimacro_user_dir in the inifile "{natlink.ini}"')
             return False
         uniGrammarsDir = r'unimacro\unimacrogrammars'
@@ -486,8 +583,28 @@ class NatlinkConfig:
             return
 
         df_dir = self.status.getDragonflyDirectory()
+        
+
+        textList = ['This will enable Dragonfly(2).\n',
+                    'The Dragonfly package will be got from pypi.org.\n',
+                    'Next you are asked to choose your "DragonflyUserDirectory", probably in your Documents directory.\n',
+                    'In this directory, you can place your Dragonfly grammar files.\n',
+                    'Do you want to continue?']
+
         if df_dir:
-            logging.info('==== instal and/or update dragonfly2====\n')            
+            textList[1] = 'The Dragonfly2 package will be got (upgraded) from pypi.org.\n'
+
+        if not arg:
+            text = '\n'.join(textList)
+            answ = sg.popup_ok_cancel(text, title='Natlink config', keep_on_top=True)
+            if answ != 'OK':
+                return False
+
+
+        
+        
+        if df_dir:
+            logging.info('==== install and/or update dragonfly2====\n')            
             params = ["--upgrade"]
             try:
                 self.pip_package("dragonfly2", params, self.do_pip_with_pre)
@@ -529,6 +646,26 @@ class NatlinkConfig:
             return
 
         voc_dir = self.status.getVocolaDirectory()
+        
+  
+        textList = ['This will enable Vocola(2).',
+                    'The Vocola2 package will be got from pypi.org.',
+                    'Next you are asked to choose your "VocolaUserDirectory", probably in your Documents directory. In this directory, your Vocola Command Files (.vcl) will be placed.',
+                    '(After a restart of Dragon, call the command "Edit commands" or "Edit global commands" to create and edit a .vcl file.)',
+                    'Do you want to continue?']
+        
+        if voc_dir:
+            textList[1] =    'The Vocola2 package will be got (upgraded) from pypi.org.\n'
+        
+        
+        if not arg:
+            text = '\n\n'.join(textList)
+            answ = sg.popup_ok_cancel(text, title='Natlink config', keep_on_top=True)
+            if answ != 'OK':
+                return False
+
+        
+        
         if voc_dir:
             logging.info('==== install --update vocola2====\n')            
             params = ["--upgrade"]
@@ -1256,6 +1393,29 @@ def get_folder_dict(folderpath):
             
     return D
 
+def check_correct_python_version():
+    """the python version of the running instance should be equal to the registry
+       at install of the installer.
+       
+       when False, the interpreter should stop...
+    """
+    cur_python_dir = sys.exec_prefix
+    try:
+        wanted = loader.get_config_info_from_registry("pythonInstallPath")
+        wanted = os.path.normpath(wanted.strip('\\').strip())
+    except FileNotFoundError:
+        logging.error(f'Wanted python dir cannot be found from registry,\nCurrent is: {cur_python_dir}')
+        return False
+    if wanted.lower() == sys.exec_prefix.lower():
+        return True
+    mess = '\n'.join(["Current python version doesn't match wanted:\n",
+                     f'Current:  {cur_python_dir}',
+                     f'Wanted: {wanted}',
+                     '\nStop running this module/program'])
+    logging.error(mess)
+    sg.popup(mess, keep_on_top=True, title="Invalid Python Version")
+    return False
+
 
 if __name__ == "__main__":
     _nc = NatlinkConfig()
@@ -1264,4 +1424,6 @@ if __name__ == "__main__":
     _home_path = _nc.home_path
     _natlinkconfig_path = _nc.natlinkconfig_path
     print(f'natlinkconfig_path: {_natlinkconfig_path}')
+    # _result = sg.popup_yes_no('PPPPPPPplease answer Yes or No', title="Natlinkconfigfunctions test call")
+    # assert _result in ['Yes', 'No']
     pass
